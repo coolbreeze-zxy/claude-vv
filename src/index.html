@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' file: data:; media-src 'self' file:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+  <title>claude—vv</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- 背景层 -->
+  <div id="bg-layer">
+    <img id="bg-image" alt="" />
+    <video id="bg-video" autoplay loop muted playsinline></video>
+  </div>
+  <div id="bg-dim"></div>
+
+  <div id="app">
+    <!-- 侧边栏 -->
+    <aside id="sidebar">
+      <div class="side-head">
+        <div class="brand">
+          <span class="brand-logo"><img src="assets/icon.png" alt="claude—vv" /></span>
+          <span class="brand-name">claude—vv</span>
+          <span class="brand-ver" id="app-ver">v0.1</span>
+        </div>
+        <button id="new-chat" class="new-chat">＋ 新对话</button>
+      </div>
+
+      <div class="side-tabs">
+        <button class="side-tab on" data-tab="chats">会话</button>
+        <button class="side-tab" data-tab="skills">技能</button>
+        <button class="side-tab" data-tab="prompts">提示词</button>
+      </div>
+
+      <div class="side-body">
+        <div class="tab-pane on" id="tab-chats">
+          <div class="chat-tools">
+            <button id="sync-btn" class="sync-btn">↻ 同步历史对话</button>
+            <button id="merge-btn" class="sync-btn merge-toggle">☑ 合并对话</button>
+          </div>
+          <div id="merge-bar" class="merge-bar hidden">
+            <span id="merge-count">已选 0 个</span>
+            <button id="merge-do" class="mini-btn" disabled>合并</button>
+            <button id="merge-cancel" class="mini-btn">取消</button>
+          </div>
+          <div id="session-list"></div>
+          <div class="empty-tip" id="chat-empty">还没有对话，点“新对话”开始</div>
+        </div>
+        <div class="tab-pane" id="tab-skills">
+          <div id="skill-list" class="asset-list"></div>
+          <div class="empty-tip" id="skill-empty" style="display:none">没有发现技能</div>
+        </div>
+        <div class="tab-pane" id="tab-prompts">
+          <div class="asset-section-title">我的提示词（~/.claude/commands）</div>
+          <div id="custom-prompt-list" class="asset-list"></div>
+          <div class="empty-tip" id="custom-prompt-empty">还没有自定义提示词<br/>在 ~/.claude/commands 里放 .md 文件即可</div>
+          <div class="asset-section-title">Claude Code 内置命令</div>
+          <div id="builtin-prompt-list" class="asset-list"></div>
+        </div>
+      </div>
+
+      <div class="side-foot">
+        <div class="cost-box" id="cost-box" title="点击查看花费明细">
+          <div class="cost-main">
+            <span class="cost-label">本次会话</span>
+            <span class="cost-session" id="cost-session">¥0.0000</span>
+          </div>
+          <div class="cost-sub">
+            <span class="cost-label">累计花费</span>
+            <span id="cost-total">¥0.00</span>
+          </div>
+        </div>
+        <button id="open-settings" class="foot-btn">⚙ 背景 / 设置</button>
+        <button id="open-tutorial" class="foot-btn">🧭 新手指南</button>
+      </div>
+    </aside>
+
+    <!-- 主区域 -->
+    <main id="main">
+      <div class="titlebar">
+        <div class="tb-drag"></div>
+        <div class="tb-title">claude—vv</div>
+        <div class="win-controls">
+          <button id="win-min" title="最小化">─</button>
+          <button id="win-max" title="最大化">□</button>
+          <button id="win-close" class="close" title="关闭">✕</button>
+        </div>
+      </div>
+
+      <div id="chat-area">
+        <div id="empty-state">
+          <div class="empty-logo"><img src="assets/icon.png" alt="claude—vv" /></div>
+          <div class="empty-title">你好，我是 claude—vv</div>
+          <div class="empty-sub">本地 Claude Code 聊天窗口 · 技能、提示词在左侧随时点用</div>
+          <div class="empty-chips">
+            <span>💬 直接说需求</span>
+            <span>🧩 左侧「技能」点一下即可调用</span>
+            <span>💰 左下角实时显示花了多少钱</span>
+            <span>🖼 设置里换壁纸背景</span>
+          </div>
+          <div class="empty-tutorial" id="empty-tutorial">第一次用？点这里看「配置教程」 ›</div>
+        </div>
+        <div id="messages"></div>
+      </div>
+
+      <div class="composer-wrap">
+        <div class="composer">
+          <textarea id="input" rows="1" placeholder="和 claude—vv 说点什么…（Enter 发送，Shift+Enter 换行）"></textarea>
+          <button id="send-btn" class="send-btn">发送</button>
+          <button id="stop-btn" class="stop-btn hidden">■ 停止</button>
+        </div>
+        <div class="composer-hint">
+          <span id="status-hint">就绪</span>
+          <select id="model-select" class="model-select" title="切换模型（来自 CC Switch 的供应商配置）"></select>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- 花费明细弹层 -->
+  <div id="cost-modal" class="modal hidden">
+    <div class="modal-card small">
+      <div class="modal-head">
+        <span>花费明细</span>
+        <button class="modal-close" data-close="cost-modal">✕</button>
+      </div>
+      <div class="modal-body" id="cost-detail-body"></div>
+    </div>
+  </div>
+
+  <!-- 设置弹窗 -->
+  <div id="settings" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span>背景与设置</span>
+        <button class="modal-close" data-close="settings">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="setting-row">
+          <div class="setting-label">背景类型</div>
+          <div class="seg" id="bg-type">
+            <button data-type="none">无背景</button>
+            <button data-type="image">图片</button>
+            <button data-type="video">视频（动态壁纸）</button>
+          </div>
+        </div>
+
+        <div class="setting-row" id="bg-file-row">
+          <div class="setting-label">背景文件</div>
+          <div class="setting-inline">
+            <span class="bg-file-name" id="bg-file-name">未选择</span>
+            <button class="mini-btn" id="btn-pick-bg">选择文件…</button>
+          </div>
+          <div class="setting-tip">视频壁纸可以用 Wallpaper Engine 本地壁纸里的 .mp4 / .webm 文件</div>
+        </div>
+
+        <div class="setting-row" id="bg-opacity-row">
+          <div class="setting-label">背景透明度 <b id="val-opacity">100%</b></div>
+          <input type="range" id="rng-opacity" min="5" max="100" step="1" value="100" />
+          <div class="setting-tip">数值越小背景越淡、聊天越清楚</div>
+        </div>
+
+        <div class="setting-row" id="bg-blur-row">
+          <div class="setting-label">背景模糊 <b id="val-blur">0px</b></div>
+          <input type="range" id="rng-blur" min="0" max="30" step="1" value="0" />
+        </div>
+
+        <div class="setting-row" id="bg-dim-row">
+          <div class="setting-label">暗化遮罩 <b id="val-dim">0%</b></div>
+          <input type="range" id="rng-dim" min="0" max="80" step="1" value="0" />
+          <div class="setting-tip">背景很亮时调大，保证文字看得清</div>
+        </div>
+
+        <div class="setting-row" id="panel-opacity-row">
+          <div class="setting-label">对话栏不透明度 <b id="val-panel">25%</b></div>
+          <input type="range" id="rng-panel" min="0" max="100" step="1" value="25" />
+          <div class="setting-tip">数值越小聊天面板越透明、壁纸越清楚；文字带阴影，调低也看得清</div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-label">点 ✕ 关闭窗口时</div>
+          <div class="seg" id="close-action">
+            <button data-action="ask">每次询问</button>
+            <button data-action="tray">最小化到托盘</button>
+            <button data-action="close">直接关闭</button>
+          </div>
+          <div class="setting-tip">托盘图标在电脑右下角（系统托盘），点一下就能重新打开窗口；右键托盘图标可以退出</div>
+        </div>
+
+        <div class="setting-section-title">Claude Code 连接（新装电脑需要）</div>
+        <div class="setting-row">
+          <div class="setting-label">Claude CLI 状态 <b id="cli-status">检测中…</b></div>
+          <div class="setting-inline">
+            <span class="bg-file-name" id="cli-path">自动检测</span>
+            <button class="mini-btn" id="btn-check-cli">重新检测</button>
+            <button class="mini-btn" id="btn-open-tutorial">配置教程</button>
+          </div>
+          <div class="setting-tip">本应用调用本机的 Claude Code 命令行。没装的话先在终端执行：<code class="inline-code">npm install -g @anthropic-ai/claude-code</code></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label">模型 API 配置（可选）</div>
+          <input class="text-input" id="inp-baseurl" placeholder="API 地址，如 https://api.deepseek.com/anthropic" />
+          <input class="text-input" id="inp-apikey" type="password" placeholder="API Key（sk-...）" />
+          <input class="text-input" id="inp-model" placeholder="模型名，如 deepseek-flash[1m]" />
+          <div class="setting-tip">留空 = 自动读取本机 ~/.claude/settings.json / CC Switch 的配置（和右下角模型选择器一样）。填了的话优先用这里的 API。</div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-label">汇率（1 美元 = ? 人民币） <b id="val-rate">7.2</b></div>
+          <input type="range" id="rng-rate" min="5" max="10" step="0.1" value="7.2" />
+          <div class="setting-tip">费用按 CC Switch 模型价格表（美元/百万 token）计算后换算成人民币</div>
+        </div>
+
+        <div class="setting-preview">
+          <div class="preview-title">预览</div>
+          <div class="preview-chat">
+            <div class="preview-bubble me">帮我看看这个报错</div>
+            <div class="preview-bubble ai">好的，我先读一下相关文件再告诉你原因。</div>
+          </div>
+        </div>
+
+        <div class="modal-foot">
+          <button class="mini-btn" id="btn-reset-bg">恢复默认背景</button>
+          <button class="primary-btn" id="btn-save-settings">保存并应用</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 新手指南（步骤向导） -->
+  <div id="tutorial" class="modal hidden">
+    <div class="modal-card tutorial-card">
+      <div class="modal-head">
+        <span>新手指南 · <span id="tut-progress">第 1 步 / 共 4 步</span></span>
+        <button class="modal-close" data-close="tutorial">✕</button>
+      </div>
+      <div class="modal-body tut-body">
+        <!-- 第 1 步 -->
+        <div class="tut-page" data-page="0">
+          <div class="tut-emoji">👋</div>
+          <div class="tut-title">欢迎使用 claude—vv</div>
+          <div class="tut-text">这是一个本地 Claude Code 聊天窗口。要用起来，只需要准备<b>两样东西</b>：</div>
+          <div class="tut-card">
+            <div class="tut-card-title">① Claude Code 命令行</div>
+            <div class="tut-card-desc">负责真正对话、读写文件、调用技能和工具的程序（本应用只是它的好看窗口）。</div>
+          </div>
+          <div class="tut-card">
+            <div class="tut-card-title">② 一个模型 API 账号（Token / Key）</div>
+            <div class="tut-card-desc">模型按用量收费，应用本身不带 Token。推荐用 DeepSeek（便宜，几块钱能用很久），也可以用 Claude 官方账号。</div>
+          </div>
+          <div class="setting-tip">右上角「✕」或下一步开始，跟着做 4 步就能聊起来。</div>
+        </div>
+
+        <!-- 第 2 步 -->
+        <div class="tut-page" data-page="1" style="display:none">
+          <div class="tut-emoji">🖥️</div>
+          <div class="tut-title">第 1 步：安装 Claude Code 命令行</div>
+          <div class="tut-text">按 <b>Win + X</b> 打开「终端 / PowerShell」，复制并执行下面命令（需要先装 Node.js，没装去 nodejs.org 下 LTS 版）：</div>
+          <div class="cmd-box row between">
+            <code id="install-cmd">npm install -g @anthropic-ai/claude-code</code>
+            <button class="mini-btn" id="btn-copy-cmd">复制</button>
+          </div>
+          <div class="tut-status row">
+            <button class="mini-btn" id="btn-tut-check-cli">检测一下是否装好</button>
+            <span id="tut-cli-result" class="muted"></span>
+          </div>
+          <div class="setting-tip">装好后不用登录也可以先跳过，下一步配置 API Key 时再决定用哪种服务。</div>
+        </div>
+
+        <!-- 第 3 步 -->
+        <div class="tut-page" data-page="2" style="display:none">
+          <div class="tut-emoji">🔑</div>
+          <div class="tut-title">第 2 步：获取模型 API Key（三选一）</div>
+          <div class="tut-card">
+            <div class="tut-card-title">✅ 推荐：DeepSeek</div>
+            <div class="tut-card-desc">
+              1. 浏览器打开 <span class="inline-code">platform.deepseek.com</span> 注册并登录<br/>
+              2. 充值几块钱（足够聊很久）<br/>
+              3. 左侧「API keys」→「创建 API Key」，复制 <span class="inline-code">sk-</span> 开头的那串（只显示一次）
+            </div>
+            <div class="tut-keys">
+              <div class="row between"><span>接口地址</span><code>https://api.deepseek.com/anthropic</code></div>
+              <div class="row between"><span>模型名</span><code>deepseek-flash[1m]</code></div>
+            </div>
+          </div>
+          <div class="tut-card">
+            <div class="tut-card-title">或者：用 CC Switch 管理供应商</div>
+            <div class="tut-card-desc">装 CC Switch 并添加供应商后，本应用会自动读取它的配置，不用手填。右下角还能直接切换模型。</div>
+          </div>
+          <div class="tut-card">
+            <div class="tut-card-title">或者：Claude 官方账号</div>
+            <div class="tut-card-desc">在终端运行 <span class="inline-code">claude</span>，按提示登录 Claude 账号（需要有订阅或官方额度）。</div>
+          </div>
+        </div>
+
+        <!-- 第 4 步 -->
+        <div class="tut-page" data-page="3" style="display:none">
+          <div class="tut-emoji">🎉</div>
+          <div class="tut-title">第 3 步：填进设置，完成！</div>
+          <div class="tut-text">点下面「打开设置填写」，在设置最下面的 <b>「Claude Code 连接」</b> 里填入上一步拿到的 API 地址、API Key、模型名，点「保存并应用」。</div>
+          <div class="tut-text">已经装过 CC Switch / 配置过 <span class="inline-code">~/.claude/settings.json</span> 的话，这里留空就行。</div>
+          <div class="tut-status row">
+            <button class="mini-btn" id="btn-tut-open-settings">打开设置填写</button>
+            <button class="mini-btn" id="btn-tut-final-check">检测连接</button>
+            <span id="tut-final-result" class="muted"></span>
+          </div>
+          <div class="setting-tip">点「完成」后就可以在输入框发第一句话了。</div>
+        </div>
+      </div>
+      <div class="modal-foot tut-foot">
+        <button class="mini-btn" id="btn-tut-prev">上一步</button>
+        <div class="tut-dots" id="tut-dots"></div>
+        <button class="primary-btn" id="btn-tut-next">下一步</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 关闭窗口确认 -->
+  <div id="close-dialog" class="modal hidden">
+    <div class="modal-card small">
+      <div class="modal-head">
+        <span>要关闭 claude—vv 吗？</span>
+        <button class="modal-close" data-close="close-dialog">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="setting-tip" style="margin-top:0;font-size:12.5px">最小化到托盘后应用会在电脑右下角继续待命（点托盘图标就能回来）；直接关闭会退出应用。</div>
+        <div class="close-actions">
+          <button class="primary-btn" id="close-tray">最小化到右下角托盘</button>
+          <button class="mini-btn" id="close-quit">直接关闭</button>
+        </div>
+        <label class="close-remember"><input type="checkbox" id="close-remember" /> 下次不再询问，按这次的选择执行（之后可在「背景 / 设置」里修改）</label>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="renderer.js"></script>
+</body>
+</html>
