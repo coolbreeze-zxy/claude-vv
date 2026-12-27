@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld('vv', {
   pickBackground: (kind) => ipcRenderer.invoke('bg:pick', kind),
   listAssets: () => ipcRenderer.invoke('assets:list'),
   modelsList: () => ipcRenderer.invoke('models:list'),
+  costSummary: () => ipcRenderer.invoke('cost:summary'),
+  queryBalance: () => ipcRenderer.invoke('balance:query'),
   checkClaude: (payload) => ipcRenderer.invoke('claude:check', payload),
   syncSessions: (existingIds) => ipcRenderer.invoke('sessions:sync', existingIds),
   onChatEvent: (cb) => {

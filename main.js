@@ -63,7 +63,8 @@ function defaultStore() {
       bg: { type: 'none', path: '', opacity: 1, blur: 0, dim: 0, panelOpacity: 0.25 },
       rate: 7.2,
       workspace: HOME,
-      claude: { binPath: '', baseUrl: '', apiKey: '', model: '' }
+      claude: { binPath: '', baseUrl: '', apiKey: '', model: '' },
+      creditTotal: 0
     },
     cost: { totalCNY: 0, totalUSD: 0 }
   }
@@ -270,6 +271,37 @@ function loadProviders() {
   return list
 }
 
+/* 读取 CC Switch 记录的真实扣费（正确识别缓存 token，按实际 API 计价） */
+function loadRealCost() {
+  const dbPath = path.join(HOME, '.cc-switch', 'cc-switch.db')
+  const result = { ok: false, totalUSD: 0, byModel: {}, bySession: {}, count: 0, error: '' }
+  try {
+    const { DatabaseSync } = require('node:sqlite')
+    const db = new DatabaseSync(dbPath, { readOnly: true })
+    const rows = db.prepare('SELECT session_id, model, total_cost_usd FROM proxy_request_logs').all()
+    db.close()
+    const byModel = {}
+    const bySession = {}
+    let totalUSD = 0
+    for (const r of rows) {
+      const c = Number(r.total_cost_usd) || 0
+      totalUSD += c
+      const m = r.model || 'unknown'
+      byModel[m] = (byModel[m] || 0) + c
+      const sid = r.session_id || ''
+      if (sid) bySession[sid] = (bySession[sid] || 0) + c
+    }
+    result.ok = true
+    result.totalUSD = Math.round(totalUSD * 1e6) / 1e6
+    result.byModel = byModel
+    result.bySession = bySession
+    result.count = rows.length
+  } catch (e) {
+    result.error = e.message
+  }
+  return result
+}
+
 function getModelsInfo() {
   const providers = loadProviders()
   const settingsEnv = readSettingsEnv()
@@ -290,6 +322,56 @@ function resolveChoice(choice) {
   let model = choice.model || ''
   if (model === '__default__') model = p.models[0] || ''
   return { providerId: p.id, model, env: p.env || {} }
+}
+
+/* 拿到当前生效的 API 环境（优先手动配置，其次 CC Switch 当前供应商，最后 settings.json） */
+function getActiveEnv() {
+  const store = loadStore()
+  const manual = (store.settings && store.settings.claude) || {}
+  if (manual.baseUrl && manual.apiKey) {
+    return { ANTHROPIC_BASE_URL: String(manual.baseUrl).trim(), ANTHROPIC_AUTH_TOKEN: String(manual.apiKey).trim(), source: 'manual' }
+  }
+  const providers = loadProviders()
+  const cur = providers.find(p => p.isCurrent) || providers[0]
+  if (cur && cur.env && cur.env.ANTHROPIC_AUTH_TOKEN) {
+    return { ANTHROPIC_BASE_URL: cur.env.ANTHROPIC_BASE_URL || '', ANTHROPIC_AUTH_TOKEN: cur.env.ANTHROPIC_AUTH_TOKEN, source: 'cc-switch', name: cur.name }
+  }
+  const env = readSettingsEnv()
+  return { ANTHROPIC_BASE_URL: env.ANTHROPIC_BASE_URL || '', ANTHROPIC_AUTH_TOKEN: env.ANTHROPIC_AUTH_TOKEN || '', source: 'settings' }
+}
+
+/* 自动查询供应商余额（先支持 DeepSeek） */
+async function queryBalance() {
+  const env = getActiveEnv()
+  const baseUrl = env.ANTHROPIC_BASE_URL || ''
+  const key = env.ANTHROPIC_AUTH_TOKEN || ''
+  const provider = baseUrl.indexOf('deepseek') > -1 ? 'deepseek' : (baseUrl.indexOf('anthropic.com') > -1 ? 'anthropic' : 'other')
+  if (!key) return { ok: false, error: '未找到 API Key（可在「Claude Code 连接」里填，或用 CC Switch 配置）', provider }
+  if (provider === 'deepseek') {
+    try {
+      const res = await fetch('https://api.deepseek.com/user/balance', {
+        headers: { 'Authorization': 'Bearer ' + key, 'Accept': 'application/json' },
+        signal: AbortSignal.timeout(15000)
+      })
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data && data.is_available !== false && Array.isArray(data.balance_infos)) {
+        const info = data.balance_infos[0] || {}
+        return {
+          ok: true, provider: 'deepseek', currency: info.currency || 'CNY',
+          totalBalance: info.total_balance !== undefined ? String(info.total_balance) : '',
+          granted: info.granted_balance !== undefined ? String(info.granted_balance) : '',
+          toppedUp: info.topped_up_balance !== undefined ? String(info.topped_up_balance) : ''
+        }
+      }
+      return { ok: false, provider: 'deepseek', error: (data && data.error && data.error.message) || ('HTTP ' + res.status) }
+    } catch (e) {
+      return { ok: false, provider: 'deepseek', error: e.message }
+    }
+  }
+  if (provider === 'anthropic') {
+    return { ok: false, provider: 'anthropic', error: 'Claude 官方是订阅/后付费，没有「充值余额」概念，可在 console.anthropic.com 查用量' }
+  }
+  return { ok: false, provider: 'other', error: '当前供应商暂不支持自动查余额' }
 }
 
 /* ---------------- Claude Code 历史会话同步 ---------------- */
@@ -409,13 +491,20 @@ function startClaude(sessionKey, prompt, claudeSessionId, settings, extra) {
     return
   }
   const choice = resolveChoice(extra.modelChoice)
+  const images = (extra.images || []).filter(im => im && im.data && im.mediaType)
+  const hasImages = images.length > 0
   const args = [
-    '-p', prompt,
+    '-p',
     '--output-format', 'stream-json',
     '--verbose',
     '--include-partial-messages',
     '--permission-mode', 'bypassPermissions'
   ]
+  if (hasImages) {
+    args.push('--input-format', 'stream-json')
+  } else {
+    args.push(prompt)
+  }
   if (choice.model) args.push('--model', choice.model)
   if (claudeSessionId) args.push('--resume', claudeSessionId)
 
@@ -450,6 +539,17 @@ function startClaude(sessionKey, prompt, claudeSessionId, settings, extra) {
     return
   }
   running.set(sessionKey, child)
+
+  // 带图片时，用 stdin stream-json 传入 content blocks（文本 + 图片 base64）
+  if (hasImages) {
+    const content = [{ type: 'text', text: prompt }]
+    for (const im of images) {
+      content.push({ type: 'image', source: { type: 'base64', media_type: im.mediaType, data: im.data } })
+    }
+    const msg = { type: 'user', message: { role: 'user', content } }
+    child.stdin.write(JSON.stringify(msg) + '\n')
+    child.stdin.end()
+  }
 
   let buf = ''
   let stderr = ''
@@ -701,12 +801,17 @@ function registerIpc() {
 
   ipcMain.handle('models:list', () => getModelsInfo())
 
+  ipcMain.handle('cost:summary', () => loadRealCost())
+
+  ipcMain.handle('balance:query', () => queryBalance())
+
   ipcMain.handle('sessions:sync', (e, existingIds) => syncClaudeSessions(existingIds || []))
 
   ipcMain.handle('chat:send', (e, payload) => {
-    const { sessionKey, prompt, claudeSessionId, settings, cwd, modelChoice } = payload || {}
-    if (!prompt || !String(prompt).trim()) return { ok: false, error: '内容为空' }
-    startClaude(sessionKey, String(prompt), claudeSessionId || '', settings || {}, { cwd: cwd || '', modelChoice: modelChoice || null })
+    const { sessionKey, prompt, claudeSessionId, settings, cwd, modelChoice, images } = payload || {}
+    const hasImages = (images || []).length > 0
+    if ((!prompt || !String(prompt).trim()) && !hasImages) return { ok: false, error: '内容为空' }
+    startClaude(sessionKey, String(prompt || ''), claudeSessionId || '', settings || {}, { cwd: cwd || '', modelChoice: modelChoice || null, images: images || [] })
     return { ok: true }
   })
 
@@ -717,6 +822,8 @@ function registerIpc() {
       try { child.kill() } catch (err) { /* ignore */ }
       return { ok: true }
     }
+    // 没有在跑的子进程（上次异常退出留下的残留）：主动通知渲染进程收尾
+    sendToRenderer('chat:event', { sessionKey, event: { type: 'aborted', message: '已停止生成' } })
     return { ok: false }
   })
 

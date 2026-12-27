@@ -501,3 +501,43 @@ input[type="range"] { width: 100%; accent-color: #7aa2ff; }
 .close-actions .mini-btn { flex: 1; padding: 9px 0; font-size: 13px; }
 .close-remember { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-dim); cursor: pointer; line-height: 1.5; }
 .close-remember input { accent-color: #7aa2ff; }
+
+/* 图片上传 / 粘贴 */
+.composer { align-items: flex-end; }
+.img-btn {
+  flex-shrink: 0; width: 40px; height: 40px; border-radius: 12px;
+  background: rgba(255,255,255,.08); border: none; color: var(--text-dim);
+  font-size: 20px; display: flex; align-items: center; justify-content: center;
+  margin-bottom: 4px;
+}
+.img-btn:hover { background: rgba(255,255,255,.16); color: var(--text); }
+.composer-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.img-strip { display: flex; gap: 8px; flex-wrap: wrap; padding: 2px 0; }
+.img-item { position: relative; width: 64px; height: 64px; border-radius: 10px; overflow: hidden; flex-shrink: 0; }
+.img-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.img-del {
+  position: absolute; top: 2px; right: 2px; width: 18px; height: 18px;
+  border-radius: 50%; background: rgba(0,0,0,.65); color: #fff; border: none;
+  font-size: 11px; line-height: 18px; text-align: center; cursor: pointer;
+}
+.msg-imgs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.msg-imgs img { max-width: 180px; max-height: 180px; border-radius: 10px; display: block; }
+.msg.user .msg-imgs { justify-content: flex-end; }
+
+/* 花费与余额卡片 */
+.cost-card {
+  background: rgba(122,162,255,.08);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 14px 16px;
+  margin-bottom: 6px;
+}
+.cost-card-row { display: flex; justify-content: space-between; align-items: center; padding: 7px 0; font-size: 13px; }
+.cost-card-row b { color: var(--text); }
+.cost-card-row .dim { color: var(--text-dim); font-size: 12px; }
+.credit-input {
+  width: 140px; padding: 6px 10px; border-radius: 8px;
+  background: rgba(0,0,0,.28); border: 1px solid var(--border);
+  color: var(--text); font-size: 13px; text-align: right; outline: none;
+}
+.credit-input:focus { border-color: rgba(122,162,255,.55); }

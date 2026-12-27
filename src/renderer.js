@@ -15,7 +15,10 @@ const state = {
   cliStatus: { ok: false, path: '', version: '' },
   tutorialStep: 0,
   mergeMode: false,
-  mergeSelected: []
+  mergeSelected: [],
+  pendingImages: [],
+  realCost: null,
+  autoBalance: null
 }
 
 /* ---------------- 工具函数 ---------------- */
@@ -82,9 +85,11 @@ function newChat() {
   const s = { id: uid(), title: '新对话', claudeSessionId: '', messages: [], cost: 0, kind: 'secondary', createdAt: Date.now(), updatedAt: Date.now() }
   state.store.sessions.unshift(s)
   state.store.activeId = s.id
+  state.pendingImages = []
   save()
   renderSessions()
   renderMessages()
+  renderImageStrip()
   updateCostUI()
   updateComposerState()
   $('#input').focus()
@@ -92,9 +97,11 @@ function newChat() {
 
 function selectSession(id) {
   state.store.activeId = id
+  state.pendingImages = []
   save()
   renderSessions()
   renderMessages()
+  renderImageStrip()
   updateCostUI()
   updateComposerState()
 }
@@ -339,7 +346,11 @@ function createMessageEl(msg, idx) {
   wrap.innerHTML = html
   const textEl = wrap.querySelector('.msg-text')
   if (msg.role === 'user') {
-    textEl.innerHTML = escapeHtml(msg.text).replace(/\n/g, '<br>')
+    let imgsHtml = ''
+    if (msg.images && msg.images.length) {
+      imgsHtml = '<div class="msg-imgs">' + msg.images.map(s => '<img src="' + s + '" alt="" />').join('') + '</div>'
+    }
+    textEl.innerHTML = imgsHtml + (msg.text ? escapeHtml(msg.text).replace(/\n/g, '<br>') : '')
   } else if (msg.text) {
     textEl.innerHTML = renderMarkdown(msg.text)
   }
@@ -402,19 +413,22 @@ function ensureActiveSession() {
 
 function sendPrompt(text) {
   text = String(text || '').trim()
-  if (!text) return
+  const images = state.pendingImages || []
+  if (!text && !images.length) return
   const s = ensureActiveSession()
   if (currentStreamingMsg(s)) {
     toast('还在回复中，请稍等或点停止')
     return
   }
-  s.messages.push({ role: 'user', text, time: Date.now() })
+  s.messages.push({ role: 'user', text: text, images: images.map(im => im.thumb), time: Date.now() })
   s.messages.push({ role: 'assistant', text: '', tools: [], streaming: true, startedAt: Date.now() })
-  if (!s.title || s.title === '新对话') s.title = text.replace(/\s+/g, ' ').slice(0, 22)
+  if ((!s.title || s.title === '新对话') && text) s.title = text.replace(/\s+/g, ' ').slice(0, 22)
   s.updatedAt = Date.now()
+  state.pendingImages = []
   save()
   renderSessions()
   renderMessages()
+  renderImageStrip()
   updateComposerState()
   $('#status-hint').textContent = '正在请求模型…'
   scrollBottom()
@@ -425,7 +439,8 @@ function sendPrompt(text) {
     claudeSessionId: s.claudeSessionId || '',
     settings: state.store.settings,
     cwd: s.cwd || '',
-    modelChoice: choice
+    modelChoice: choice,
+    images: images.map(im => ({ data: im.data, mediaType: im.mediaType }))
   }).then(res => {
     if (res && res.ok === false) {
       failStreaming(s, res.error || '发送失败')
@@ -433,6 +448,43 @@ function sendPrompt(text) {
   }).catch(err => {
     failStreaming(s, '发送失败：' + err.message)
   })
+}
+
+/* ---------------- 图片上传 / 粘贴 ---------------- */
+function renderImageStrip() {
+  const strip = $('#img-strip')
+  if (!strip) return
+  const imgs = state.pendingImages || []
+  strip.style.display = imgs.length ? 'flex' : 'none'
+  strip.innerHTML = imgs.map((im, i) =>
+    '<div class="img-item"><img src="' + im.thumb + '" alt="" /><button class="img-del" data-i="' + i + '" title="移除">✕</button></div>'
+  ).join('')
+}
+
+function addImageFiles(files) {
+  const MAX = 5 * 1024 * 1024
+  const MAXN = 4
+  for (const file of files) {
+    if (!file || !file.type || file.type.indexOf('image/') !== 0) continue
+    if (file.size > MAX) { toast('图片太大（>5MB），已跳过：' + (file.name || '未命名')); continue }
+    if ((state.pendingImages || []).length >= MAXN) { toast('最多一次发 4 张图片'); break }
+    const reader = new FileReader()
+    reader.onload = () => {
+      const dataUrl = reader.result
+      const semi = dataUrl.indexOf(';')
+      const comma = dataUrl.indexOf(',')
+      const mediaType = dataUrl.slice(5, semi)
+      const data = dataUrl.slice(comma + 1)
+      state.pendingImages.push({ data, mediaType, thumb: dataUrl, name: file.name, size: file.size })
+      renderImageStrip()
+    }
+    reader.readAsDataURL(file)
+  }
+}
+
+function removeImage(i) {
+  state.pendingImages.splice(i, 1)
+  renderImageStrip()
 }
 
 function failStreaming(s, message) {
@@ -535,6 +587,7 @@ function handleEvent(sessionKey, event) {
       renderMessages()
       updateComposerState()
       updateCostUI()
+      refreshRealCost()
       $('#status-hint').textContent = event.isError ? '模型返回错误' : '就绪'
     }
     return
@@ -561,21 +614,110 @@ function updateComposerState() {
 }
 
 /* ---------------- 花费显示 ---------------- */
-function updateCostUI() {
+function realRate() { return Number(state.store.settings.rate || 7.2) }
+
+function currentSessionCNY() {
   const s = activeSession()
-  const sessionCost = s ? Number(s.cost || 0) : 0
-  $('#cost-session').textContent = fmtCNY(sessionCost, 4)
-  $('#cost-total').textContent = fmtCNY(state.store.cost.totalCNY || 0, 2)
+  if (!s) return 0
+  const rc = state.realCost
+  if (rc && rc.ok && s.claudeSessionId && rc.bySession[s.claudeSessionId] !== undefined) {
+    return rc.bySession[s.claudeSessionId] * realRate()
+  }
+  return Number(s.cost || 0)
+}
+
+function totalCNY() {
+  const rc = state.realCost
+  if (rc && rc.ok) return rc.totalUSD * realRate()
+  return Number(state.store.cost.totalCNY || 0)
+}
+
+function refreshRealCost() {
+  return window.vv.costSummary().then(r => {
+    if (r && r.ok) state.realCost = r
+    updateCostUI()
+    updateCostCard()
+    return r
+  }).catch(() => {})
+}
+
+function updateCostUI() {
+  $('#cost-session').textContent = fmtCNY(currentSessionCNY(), 4)
+  $('#cost-total').textContent = fmtCNY(totalCNY(), 2)
+}
+
+function updateCostCard() {
+  const rc = state.realCost
+  const credit = Number(state.store.settings.creditTotal || 0)
+  const t = totalCNY()
+  const el = (id, v) => { const n = $('#' + id); if (n) n.textContent = v }
+  el('cost-card-total', fmtCNY(t, 2))
+  el('cost-card-session', fmtCNY(currentSessionCNY(), 4))
+  if (rc && rc.ok && rc.byModel) {
+    const parts = Object.entries(rc.byModel).map(([m, usd]) => m + ' ¥' + (usd * realRate()).toFixed(2))
+    el('cost-card-models', parts.join('  ·  '))
+  } else {
+    el('cost-card-models', '—')
+  }
+  // 余额：优先自动查询的真实值，兜底手动填充值金额
+  let balanceText = '未查询'
+  const ab = state.autoBalance
+  if (ab && ab.totalBalance !== undefined && ab.totalBalance !== '') {
+    balanceText = ab.totalBalance + ' ' + (ab.currency || 'CNY')
+  } else if (credit > 0) {
+    balanceText = fmtCNY(Math.max(0, credit - t), 2)
+  }
+  el('cost-card-balance', balanceText)
+}
+
+async function queryBalance(silent) {
+  const statusEl = $('#balance-status')
+  const balEl = $('#cost-card-balance')
+  if (statusEl) statusEl.textContent = '查询中…'
+  try {
+    const r = await window.vv.queryBalance()
+    if (r && r.ok) {
+      state.autoBalance = r
+      if (balEl) {
+        balEl.textContent = (r.totalBalance !== '' ? r.totalBalance : '0') + ' ' + (r.currency || 'CNY')
+        balEl.style.color = '#4ade80'
+      }
+      if (statusEl) statusEl.textContent = '已同步真实余额（' + (r.provider || '') + '）'
+    } else {
+      state.autoBalance = null
+      if (statusEl) statusEl.textContent = (r && r.error) || '查询失败'
+      updateCostCard()
+      if (!silent && statusEl) { /* 保持错误提示可见 */ }
+    }
+  } catch (e) {
+    state.autoBalance = null
+    if (statusEl) statusEl.textContent = '查询失败：' + e.message
+    updateCostCard()
+  }
 }
 
 function openCostModal() {
   const s = activeSession()
+  const rate = realRate()
+  const rc = state.realCost
   const body = $('#cost-detail-body')
   let html = ''
-  html += '<div class="cost-line"><span>当前会话</span><b>' + escapeHtml(fmtCNY(s ? s.cost || 0 : 0, 4)) + '</b></div>'
-  html += '<div class="cost-line"><span>历史累计</span><b>' + escapeHtml(fmtCNY(state.store.cost.totalCNY || 0, 2)) + '</b></div>'
-  html += '<div class="cost-line"><span>汇率</span><span class="dim">1 USD = ' + Number(state.store.settings.rate || 7.2) + ' CNY</span></div>'
-  html += '<div class="setting-tip" style="margin-top:10px">费用 = 输入/输出/缓存 token × CC Switch 模型价格（美元/百万 token）× 汇率；只在左下角显示会话合计，不逐条打扰。价格表里找不到的模型使用 CLI 返回的估值。</div>'
+  html += '<div class="cost-line"><span>当前会话</span><b>' + escapeHtml(fmtCNY(currentSessionCNY(), 4)) + '</b></div>'
+  html += '<div class="cost-line"><span>累计花费（真实账单）</span><b>' + escapeHtml(fmtCNY(totalCNY(), 2)) + '</b></div>'
+  if (rc && rc.ok && rc.byModel) {
+    html += '<div class="asset-section-title" style="padding-left:0">按模型</div>'
+    for (const [m, usd] of Object.entries(rc.byModel)) {
+      html += '<div class="cost-line"><span>' + escapeHtml(m) + '</span><span>' + escapeHtml(fmtCNY(usd * rate, 2)) + '</span></div>'
+    }
+  }
+  const credit = Number(state.store.settings.creditTotal || 0)
+  if (credit > 0) {
+    html += '<div class="divider" style="margin:12px 0"></div>'
+    html += '<div class="cost-line"><span>累计充值</span><b>' + escapeHtml(fmtCNY(credit, 2)) + '</b></div>'
+    html += '<div class="cost-line"><span>剩余余额</span><b style="color:#4ade80">' + escapeHtml(fmtCNY(Math.max(0, credit - totalCNY()), 2)) + '</b></div>'
+  }
+  html += '<div class="cost-line"><span>汇率</span><span class="dim">1 USD = ' + rate + ' CNY</span></div>'
+  html += '<div class="setting-tip" style="margin-top:10px">花费来自 CC Switch 记录的真实账单（正确区分缓存 token，按你实际用的 API 计价），有几分钟同步延迟。左下角也已是真实值。</div>'
   body.innerHTML = html
   $('#cost-modal').classList.remove('hidden')
 }
@@ -719,6 +861,7 @@ function syncSettingsControls() {
   $('#inp-baseurl').value = cl.baseUrl || ''
   $('#inp-apikey').value = cl.apiKey || ''
   $('#inp-model').value = cl.model || ''
+  $('#inp-credit').value = state.store.settings.creditTotal || ''
   const none = bg.type === 'none'
   $('#bg-file-row').style.display = none ? 'none' : ''
   $('#bg-opacity-row').style.display = none ? 'none' : ''
@@ -732,6 +875,8 @@ function openSettings() {
   state.draftClaude = Object.assign({ binPath: '', baseUrl: '', apiKey: '', model: '' }, state.store.settings.claude)
   syncSettingsControls()
   checkCli(state.draftClaude.binPath)
+  refreshRealCost()
+  queryBalance(true)
   $('#settings').classList.remove('hidden')
 }
 
@@ -908,6 +1053,19 @@ async function boot() {
   if ((!state.store.activeId || !state.store.sessions.some(x => x.id === state.store.activeId)) && state.store.sessions.length) {
     state.store.activeId = state.store.sessions[0].id
   }
+  // 上次被强制关闭 / 重启时，正在回复的消息会残留 streaming:true，启动时统一清理，避免一直卡在"还在回复中"
+  let fixedStale = false
+  for (const s of state.store.sessions) {
+    for (const m of (s.messages || [])) {
+      if (m && m.streaming) {
+        m.streaming = false
+        m.toolRunning = ''
+        if (!m.text) m.error = m.error || '上次回复被中断（应用被关闭或重启）'
+        fixedStale = true
+      }
+    }
+  }
+  if (fixedStale) save()
   // 第一次打开（或还没装好 Claude CLI）自动弹新手指南
   if (!state.store.settings.tutorialDone || !res.claudeOk) openTutorial(0)
 
@@ -923,6 +1081,7 @@ async function boot() {
   renderPrompts()
   updateCostUI()
   updateComposerState()
+  refreshRealCost()
   await loadModels()
 
   $('#model-select').onchange = (e) => {
@@ -993,8 +1152,46 @@ async function boot() {
   }
   $('#stop-btn').onclick = () => {
     const s = activeSession()
-    if (s) window.vv.abort(s.id)
+    if (!s) return
+    window.vv.abort(s.id).then(res => {
+      if (res && res.ok) return // 主进程会发 aborted 事件收尾
+      // 找不到对应的子进程（已退出/残留状态）：直接本地结束，避免卡在"还在回复中"
+      const msg = currentStreamingMsg(s)
+      if (!msg) return
+      msg.streaming = false
+      msg.toolRunning = ''
+      msg.error = msg.error || '已停止生成'
+      save()
+      renderSessions()
+      renderMessages()
+      updateComposerState()
+      $('#status-hint').textContent = '已停止'
+    })
   }
+
+  // 图片：上传按钮 + 文件选择 + 粘贴 + 删除
+  $('#img-btn').onclick = () => $('#img-file').click()
+  $('#img-file').onchange = (e) => { addImageFiles(e.target.files); e.target.value = '' }
+  $('#img-strip').addEventListener('click', (e) => {
+    const del = e.target.closest('.img-del')
+    if (del) removeImage(Number(del.dataset.i))
+  })
+  document.addEventListener('paste', (e) => {
+    const items = e.clipboardData && e.clipboardData.items
+    if (!items) return
+    const files = []
+    for (const it of items) {
+      if (it.type && it.type.indexOf('image/') === 0) {
+        const f = it.getAsFile()
+        if (f) files.push(f)
+      }
+    }
+    if (files.length) {
+      e.preventDefault()
+      addImageFiles(files)
+      $('#input').focus()
+    }
+  })
 
   // 弹窗
   $('#open-settings').onclick = openSettings
@@ -1126,13 +1323,21 @@ async function boot() {
     state.store.settings.bg = Object.assign({}, state.draftBg)
     state.store.settings.rate = state.draftRate
     state.store.settings.claude = Object.assign({}, state.draftClaude)
+    const credit = $('#inp-credit').value
+    state.store.settings.creditTotal = credit === '' ? 0 : Number(credit)
     save()
     applyBackground(state.store.settings.bg)
     updateCostUI()
+    updateCostCard()
     closeSettings(false)
     checkCli(state.store.settings.claude.binPath)
     toast('已保存')
   }
+
+  $('#inp-credit').oninput = () => {
+    updateCostCard()
+  }
+  $('#btn-query-balance').onclick = () => queryBalance(false)
 
   $('#messages').addEventListener('click', (e) => {
     const btn = e.target.closest('.detail-toggle')

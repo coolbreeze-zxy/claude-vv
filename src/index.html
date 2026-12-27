@@ -106,10 +106,15 @@
 
       <div class="composer-wrap">
         <div class="composer">
-          <textarea id="input" rows="1" placeholder="和 claude—vv 说点什么…（Enter 发送，Shift+Enter 换行）"></textarea>
+          <button id="img-btn" class="img-btn" title="上传图片（也可直接粘贴截图）">🖼</button>
+          <div class="composer-main">
+            <div class="img-strip" id="img-strip"></div>
+            <textarea id="input" rows="1" placeholder="和 claude—vv 说点什么…（Enter 发送，Shift+Enter 换行；可直接粘贴图片）"></textarea>
+          </div>
           <button id="send-btn" class="send-btn">发送</button>
           <button id="stop-btn" class="stop-btn hidden">■ 停止</button>
         </div>
+        <input type="file" id="img-file" accept="image/*" multiple style="display:none" />
         <div class="composer-hint">
           <span id="status-hint">就绪</span>
           <select id="model-select" class="model-select" title="切换模型（来自 CC Switch 的供应商配置）"></select>
@@ -137,6 +142,36 @@
         <button class="modal-close" data-close="settings">✕</button>
       </div>
       <div class="modal-body">
+        <div class="setting-section-title">花费与余额</div>
+        <div class="cost-card">
+          <div class="cost-card-row">
+            <span>累计花费（真实账单）</span>
+            <b id="cost-card-total">¥0.00</b>
+          </div>
+          <div class="cost-card-row">
+            <span>本次会话</span>
+            <b id="cost-card-session">¥0.0000</b>
+          </div>
+          <div class="cost-card-row">
+            <span>按模型</span>
+            <span id="cost-card-models" class="dim">—</span>
+          </div>
+          <div class="divider" style="margin:12px 0"></div>
+          <div class="cost-card-row">
+            <span>真实余额</span>
+            <b id="cost-card-balance" style="color:#4ade80">未查询</b>
+          </div>
+          <div class="setting-inline" style="margin:6px 0 2px">
+            <button class="mini-btn" id="btn-query-balance">查询余额</button>
+            <span class="dim" id="balance-status" style="font-size:11px"></span>
+          </div>
+          <div class="cost-card-row">
+            <span>手动填充值金额（兜底）</span>
+            <input type="number" id="inp-credit" class="credit-input" placeholder="查不到时填，如 20" min="0" step="0.01" />
+          </div>
+          <div class="setting-tip">花费来自 CC Switch 记录的真实账单（正确区分缓存 token，按你实际用的 API 计价）。「查询余额」会自动去你所用供应商（当前支持 DeepSeek）查真实余额，不用手动对照；查不到时再手动填充值金额兜底。</div>
+        </div>
+
         <div class="setting-row">
           <div class="setting-label">背景类型</div>
           <div class="seg" id="bg-type">
