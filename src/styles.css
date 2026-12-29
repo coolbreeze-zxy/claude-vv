@@ -87,6 +87,12 @@ input, textarea { font-family: inherit; user-select: text; }
   transition: filter .15s;
 }
 .new-chat:hover { filter: brightness(1.1); }
+.new-chat-row { display: flex; gap: 6px; }
+.new-chat-row .new-chat { flex: 1; width: auto; }
+.new-chat.new-main {
+  flex: 0 0 44px; width: 44px; font-size: 15px;
+  background: linear-gradient(135deg, rgba(255,196,74,.9), rgba(255,150,80,.9));
+}
 
 .side-tabs { display: flex; gap: 4px; padding: 4px 12px 8px; }
 .side-tab {
@@ -541,3 +547,35 @@ input[type="range"] { width: 100%; accent-color: #7aa2ff; }
   color: var(--text); font-size: 13px; text-align: right; outline: none;
 }
 .credit-input:focus { border-color: rgba(122,162,255,.55); }
+
+/* 消息右键菜单 */
+.msg-menu {
+  position: fixed; z-index: 100; min-width: 140px;
+  background: rgba(24, 28, 38, 0.98); border: 1px solid var(--border);
+  border-radius: 12px; padding: 6px; box-shadow: 0 12px 40px rgba(0,0,0,.5);
+}
+.msg-menu-item {
+  padding: 10px 14px; border-radius: 8px; font-size: 13px; color: var(--text);
+  cursor: pointer; white-space: nowrap;
+}
+.msg-menu-item:hover { background: rgba(255,255,255,.08); }
+.msg-menu-item.danger { color: var(--danger); }
+.msg-menu-item.danger:hover { background: rgba(255,123,114,.15); }
+
+/* 引用回复条 */
+.reply-bar {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 12px; margin-bottom: 8px;
+  background: rgba(122,162,255,.12); border-left: 3px solid var(--accent);
+  border-radius: 8px; font-size: 12px; color: var(--text-dim);
+}
+.reply-label { color: var(--accent); font-weight: 600; flex-shrink: 0; }
+.reply-text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reply-cancel { background: none; border: none; color: var(--text-faint); font-size: 14px; cursor: pointer; }
+.reply-cancel:hover { color: var(--text); }
+
+/* 用户消息里的引用 */
+.msg-reply-ref {
+  display: block; font-size: 12px; color: var(--text-dim); opacity: .85;
+  border-left: 3px solid rgba(255,255,255,.4); padding-left: 8px; margin-bottom: 6px;
+}

@@ -302,6 +302,66 @@ function loadRealCost() {
   return result
 }
 
+/* 自己读 Claude 日志算花费（不依赖 CC Switch）：session jsonl 的 usage 含正确 cache_read */
+function loadSelfCost() {
+  const pricing = loadPricing()
+  const root = path.join(HOME, '.claude', 'projects')
+  const result = { ok: true, totalUSD: 0, byModel: {}, bySession: {}, count: 0, source: 'self' }
+  if (!fs.existsSync(root)) return result
+  const seen = new Set() // 同一轮回复的 thinking/text/tool_use 共用同一个 message.id，去重
+  let dirs = []
+  try { dirs = fs.readdirSync(root, { withFileTypes: true }) } catch (e) { dirs = [] }
+  for (const ent of dirs) {
+    if (!ent.isDirectory()) continue
+    const dir = path.join(root, ent.name)
+    let files = []
+    try { files = fs.readdirSync(dir) } catch (e) { continue }
+    for (const fn of files) {
+      if (!fn.endsWith('.jsonl')) continue
+      const uuid = fn.replace(/\.jsonl$/, '')
+      const full = path.join(dir, fn)
+      let sessionUSD = 0
+      try {
+        const text = fs.readFileSync(full, 'utf-8')
+        for (const line of text.split(/\r?\n/)) {
+          if (!line.trim()) continue
+          let d
+          try { d = JSON.parse(line) } catch (e) { continue }
+          if (d.type !== 'assistant') continue
+          const u = (d.message && d.message.usage) || d.usage
+          if (!u) continue
+          const mid = (d.message && d.message.id) || d.uuid || ''
+          if (mid) {
+            if (seen.has(mid)) continue
+            seen.add(mid)
+          }
+          const model = String((d.message && d.message.model) || d.model || '').replace(/\[.*\]$/, '').toLowerCase()
+          let p = pricing.find(m => (m.modelId || '').toLowerCase() === model)
+          if (!p) p = pricing.find(m => model.indexOf((m.modelId || '').toLowerCase()) > -1)
+          if (!p) continue
+          const input = Number(u.input_tokens || 0)
+          const cacheRead = Number(u.cache_read_input_tokens || 0)
+          const cacheCreate = Number(u.cache_creation_input_tokens || 0)
+          const output = Number(u.output_tokens || 0)
+          const cost = input / 1e6 * Number(p.inputCostPerMillion || 0)
+            + cacheRead / 1e6 * Number(p.cacheReadCostPerMillion || 0)
+            + cacheCreate / 1e6 * Number(p.cacheCreationCostPerMillion || 0)
+            + output / 1e6 * Number(p.outputCostPerMillion || 0)
+          sessionUSD += cost
+          result.byModel[model] = (result.byModel[model] || 0) + cost
+          result.count++
+        }
+      } catch (e) { /* ignore */ }
+      if (sessionUSD > 0) {
+        result.bySession[uuid] = Math.round(sessionUSD * 1e6) / 1e6
+        result.totalUSD += sessionUSD
+      }
+    }
+  }
+  result.totalUSD = Math.round(result.totalUSD * 1e6) / 1e6
+  return result
+}
+
 function getModelsInfo() {
   const providers = loadProviders()
   const settingsEnv = readSettingsEnv()
@@ -671,6 +731,20 @@ function startClaude(sessionKey, prompt, claudeSessionId, settings, extra) {
           modelUsage: msg.modelUsage || {}
         }
       })
+      // 窗口不在前台时，弹系统通知提醒用户回复已完成
+      if (mainWindow && !mainWindow.isFocused()) {
+        try {
+          const { Notification } = require('electron')
+          if (Notification.isSupported()) {
+            const notif = new Notification({
+              title: 'claude—vv',
+              body: (msg.result || '').toString().slice(0, 60) || '回复完成了'
+            })
+            notif.on('click', () => { showMainWindow() })
+            notif.show()
+          }
+        } catch (e) { /* ignore */ }
+      }
       return
     }
   }
@@ -802,6 +876,8 @@ function registerIpc() {
   ipcMain.handle('models:list', () => getModelsInfo())
 
   ipcMain.handle('cost:summary', () => loadRealCost())
+
+  ipcMain.handle('cost:self', () => loadSelfCost())
 
   ipcMain.handle('balance:query', () => queryBalance())
 

@@ -24,7 +24,10 @@
           <span class="brand-name">claude—vv</span>
           <span class="brand-ver" id="app-ver">v0.1</span>
         </div>
-        <button id="new-chat" class="new-chat">＋ 新对话</button>
+        <div class="new-chat-row">
+          <button id="new-chat" class="new-chat">＋ 新对话</button>
+          <button id="new-main-btn" class="new-chat new-main" title="新建主对话">★</button>
+        </div>
       </div>
 
       <div class="side-tabs">
@@ -108,6 +111,11 @@
         <div class="composer">
           <button id="img-btn" class="img-btn" title="上传图片（也可直接粘贴截图）">🖼</button>
           <div class="composer-main">
+            <div class="reply-bar hidden" id="reply-bar">
+              <span class="reply-label">↩ 回复</span>
+              <span class="reply-text"></span>
+              <button class="reply-cancel" id="reply-cancel" title="取消回复">✕</button>
+            </div>
             <div class="img-strip" id="img-strip"></div>
             <textarea id="input" rows="1" placeholder="和 claude—vv 说点什么…（Enter 发送，Shift+Enter 换行；可直接粘贴图片）"></textarea>
           </div>
@@ -166,10 +174,14 @@
             <span class="dim" id="balance-status" style="font-size:11px"></span>
           </div>
           <div class="cost-card-row">
-            <span>手动填充值金额（兜底）</span>
-            <input type="number" id="inp-credit" class="credit-input" placeholder="查不到时填，如 20" min="0" step="0.01" />
+            <span>累计充值总额</span>
+            <input type="number" id="inp-credit" class="credit-input" placeholder="总共充了多少，如 60" min="0" step="0.01" />
           </div>
-          <div class="setting-tip">花费来自 CC Switch 记录的真实账单（正确区分缓存 token，按你实际用的 API 计价）。「查询余额」会自动去你所用供应商（当前支持 DeepSeek）查真实余额，不用手动对照；查不到时再手动填充值金额兜底。</div>
+          <div class="cost-card-row">
+            <span>已花费（充值-余额）</span>
+            <b id="cost-card-spent" style="color:#ffd479">—</b>
+          </div>
+          <div class="setting-tip">「累计花费」优先用「累计充值总额 − 真实余额」算（最准，不会漏单）；填上充值总额并查询余额后即可。查不到余额时退回到 CC Switch 记录（按模型明细、有几分钟延迟）。</div>
         </div>
 
         <div class="setting-row">
@@ -370,6 +382,13 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
+
+  <!-- 消息右键菜单 -->
+  <div id="msg-menu" class="msg-menu hidden">
+    <div class="msg-menu-item" id="mm-reply">↩ 回复</div>
+    <div class="msg-menu-item" id="mm-copy">⧉ 复制</div>
+    <div class="msg-menu-item danger" id="mm-delete">🗑 删除</div>
+  </div>
 
   <script src="renderer.js"></script>
 </body>

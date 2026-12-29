@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('vv', {
   listAssets: () => ipcRenderer.invoke('assets:list'),
   modelsList: () => ipcRenderer.invoke('models:list'),
   costSummary: () => ipcRenderer.invoke('cost:summary'),
+  selfCost: () => ipcRenderer.invoke('cost:self'),
   queryBalance: () => ipcRenderer.invoke('balance:query'),
   checkClaude: (payload) => ipcRenderer.invoke('claude:check', payload),
   syncSessions: (existingIds) => ipcRenderer.invoke('sessions:sync', existingIds),

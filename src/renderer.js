@@ -18,7 +18,10 @@ const state = {
   mergeSelected: [],
   pendingImages: [],
   realCost: null,
-  autoBalance: null
+  autoBalance: null,
+  balanceAtStart: null,
+  contextMsgIdx: -1,
+  replyTo: null
 }
 
 /* ---------------- 工具函数 ---------------- */
@@ -82,7 +85,7 @@ function newChat() {
     $('#input').focus()
     return
   }
-  const s = { id: uid(), title: '新对话', claudeSessionId: '', messages: [], cost: 0, kind: 'secondary', createdAt: Date.now(), updatedAt: Date.now() }
+  const s = { id: uid(), title: '新对话', claudeSessionId: '', messages: [], cost: 0, kind: nextSessionKind(), createdAt: Date.now(), updatedAt: Date.now() }
   state.store.sessions.unshift(s)
   state.store.activeId = s.id
   state.pendingImages = []
@@ -122,7 +125,7 @@ function deleteSession(id, ev) {
   if (state.store.activeId === id) {
     state.store.activeId = state.store.sessions.length ? state.store.sessions[0].id : ''
   }
-  ensureMain()
+  ensureKind()
   save()
   renderSessions()
   renderMessages()
@@ -130,26 +133,62 @@ function deleteSession(id, ev) {
   updateComposerState()
 }
 
-function ensureMain() {
+function ensureKind() {
   const list = state.store.sessions
   if (!list.length) return
-  if (!list.some(s => s.kind === 'main')) {
-    list[0].kind = 'main'
+  let sawMissing = false
+  for (const s of list) {
+    if (s.kind !== 'main' && s.kind !== 'secondary') { s.kind = 'secondary'; sawMissing = true }
   }
+  // 旧数据/首次导入：从没标记过主对话时，自动把最新一条设为主对话（之后可自由降级到 0 个主对话）
+  if (sawMissing && !list.some(s => s.kind === 'main')) {
+    const newest = list.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0]
+    if (newest) newest.kind = 'main'
+  }
+}
+
+function nextSessionKind() {
+  return state.store.sessions.some(s => s.kind === 'main') ? 'secondary' : 'main'
 }
 
 function setMainSession(id, ev) {
   if (ev) ev.stopPropagation()
-  state.store.sessions.forEach(s => { s.kind = (s.id === id) ? 'main' : 'secondary' })
+  const s = state.store.sessions.find(x => x.id === id)
+  if (s) s.kind = 'main'
   save()
   renderSessions()
   toast('已设为主对话')
 }
 
+function demoteSession(id, ev) {
+  if (ev) ev.stopPropagation()
+  const s = state.store.sessions.find(x => x.id === id)
+  if (s && s.kind === 'main') {
+    s.kind = 'secondary'
+    save()
+    renderSessions()
+    toast('已降为次对话')
+  }
+}
+
+function newMainChat() {
+  const s = { id: uid(), title: '新对话', claudeSessionId: '', messages: [], cost: 0, kind: 'main', createdAt: Date.now(), updatedAt: Date.now() }
+  state.store.sessions.unshift(s)
+  state.store.activeId = s.id
+  state.pendingImages = []
+  save()
+  renderSessions()
+  renderMessages()
+  renderImageStrip()
+  updateCostUI()
+  updateComposerState()
+  $('#input').focus()
+}
+
 function renderSessions() {
   const list = $('#session-list')
   list.innerHTML = ''
-  ensureMain()
+  ensureKind()
   const sessions = state.store.sessions
   $('#chat-empty').style.display = sessions.length ? 'none' : 'block'
   $('#merge-btn').classList.toggle('active', state.mergeMode)
@@ -172,12 +211,13 @@ function renderSessions() {
     div.className = 'session-item' + (s.id === state.store.activeId ? ' on' : '') + (state.mergeMode ? ' merge-mode' : '') + (selected ? ' selected' : '') + (s.kind === 'main' ? ' is-main' : '')
     const streaming = s.messages.some(m => m.streaming)
     const mainBtn = (!state.mergeMode && s.kind !== 'main') ? '<button class="session-main-btn" title="设为主对话">☆</button>' : ''
+    const demoteBtn = (!state.mergeMode && s.kind === 'main') ? '<button class="session-main-btn demote" title="降为次对话">↓</button>' : ''
     const mainHtml =
       '<div class="session-main">' +
       '<div class="session-title">' + (streaming ? '● ' : '') + escapeHtml(s.title || '新对话') + '</div>' +
-      '<div class="session-meta"><span>' + escapeHtml(fmtCNY(s.cost || 0, 4)) + '</span>' +
+      '<div class="session-meta"><span>' + escapeHtml(fmtCNY(sessionCostCNY(s), 4)) + '</span>' +
       '<span>' + new Date(s.createdAt).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' }) +
-      mainBtn +
+      mainBtn + demoteBtn +
       (state.mergeMode ? '' : '<button class="session-del" title="删除会话">✕</button>') + '</span></div></div>'
     div.innerHTML = (state.mergeMode ? '<span class="session-check' + (selected ? ' on' : '') + '">' + (selected ? '✓' : '') + '</span>' : '') + mainHtml
     div.onclick = () => {
@@ -186,8 +226,10 @@ function renderSessions() {
     }
     const del = div.querySelector('.session-del')
     if (del) del.onclick = (ev) => deleteSession(s.id, ev)
-    const mb = div.querySelector('.session-main-btn')
+    const mb = div.querySelector('.session-main-btn:not(.demote)')
     if (mb) mb.onclick = (ev) => setMainSession(s.id, ev)
+    const db = div.querySelector('.session-main-btn.demote')
+    if (db) db.onclick = (ev) => demoteSession(s.id, ev)
     list.appendChild(div)
   }
   if (state.mergeMode) updateMergeBar()
@@ -232,6 +274,8 @@ function mergeSessions() {
   merged.kind = mainPicked ? 'main' : (hadMain ? 'secondary' : 'main')
   merged.cwd = latest.cwd || base.cwd || ''
   merged.claudeSessionId = latest.claudeSessionId || base.claudeSessionId || ''
+  // 记录所有合并来源的 session，花费统计时累加
+  merged.sourceSessionIds = picked.filter(s => s.claudeSessionId && s.claudeSessionId !== merged.claudeSessionId).map(s => s.claudeSessionId)
   merged.model = latest.model || base.model || ''
   merged.createdAt = Math.min.apply(null, picked.map(s => s.createdAt || Date.now()))
   merged.updatedAt = Math.max.apply(null, picked.map(s => s.updatedAt || 0))
@@ -350,7 +394,8 @@ function createMessageEl(msg, idx) {
     if (msg.images && msg.images.length) {
       imgsHtml = '<div class="msg-imgs">' + msg.images.map(s => '<img src="' + s + '" alt="" />').join('') + '</div>'
     }
-    textEl.innerHTML = imgsHtml + (msg.text ? escapeHtml(msg.text).replace(/\n/g, '<br>') : '')
+    const replyHtml = msg.replyTo ? '<span class="msg-reply-ref">↩ ' + escapeHtml(msg.replyTo) + '</span>' : ''
+    textEl.innerHTML = replyHtml + imgsHtml + (msg.text ? escapeHtml(msg.text).replace(/\n/g, '<br>') : '')
   } else if (msg.text) {
     textEl.innerHTML = renderMarkdown(msg.text)
   }
@@ -404,7 +449,7 @@ function scrollBottom() {
 function ensureActiveSession() {
   let s = activeSession()
   if (!s) {
-    s = { id: uid(), title: '新对话', claudeSessionId: '', messages: [], cost: 0, kind: 'secondary', createdAt: Date.now(), updatedAt: Date.now() }
+    s = { id: uid(), title: '新对话', claudeSessionId: '', messages: [], cost: 0, kind: nextSessionKind(), createdAt: Date.now(), updatedAt: Date.now() }
     state.store.sessions.unshift(s)
     state.store.activeId = s.id
   }
@@ -420,7 +465,16 @@ function sendPrompt(text) {
     toast('还在回复中，请稍等或点停止')
     return
   }
-  s.messages.push({ role: 'user', text: text, images: images.map(im => im.thumb), time: Date.now() })
+  // 引用回复：把被引用内容附到 prompt 前面
+  let prompt = text
+  const reply = state.replyTo
+  if (reply && reply.text) {
+    prompt = '（引用消息）「' + reply.text.slice(0, 200) + '」\n\n' + text
+    state.replyTo = null
+    renderReplyBar()
+  }
+  const displayText = reply ? text : text
+  s.messages.push({ role: 'user', text: displayText, replyTo: reply ? reply.text.slice(0, 80) : '', images: images.map(im => im.thumb), time: Date.now() })
   s.messages.push({ role: 'assistant', text: '', tools: [], streaming: true, startedAt: Date.now() })
   if ((!s.title || s.title === '新对话') && text) s.title = text.replace(/\s+/g, ' ').slice(0, 22)
   s.updatedAt = Date.now()
@@ -435,7 +489,7 @@ function sendPrompt(text) {
   const choice = state.store.settings.modelChoice || null
   window.vv.send({
     sessionKey: s.id,
-    prompt: text,
+    prompt: prompt,
     claudeSessionId: s.claudeSessionId || '',
     settings: state.store.settings,
     cwd: s.cwd || '',
@@ -448,6 +502,104 @@ function sendPrompt(text) {
   }).catch(err => {
     failStreaming(s, '发送失败：' + err.message)
   })
+}
+
+/* ---------------- 消息右键（回复 / 复制 / 删除） ---------------- */
+function showMsgMenu(idx, x, y) {
+  state.contextMsgIdx = idx
+  const menu = $('#msg-menu')
+  menu.classList.remove('hidden')
+  const mw = menu.offsetWidth || 140
+  const mh = menu.offsetHeight || 120
+  if (x + mw > window.innerWidth) x = window.innerWidth - mw - 8
+  if (y + mh > window.innerHeight) y = window.innerHeight - mh - 8
+  menu.style.left = x + 'px'
+  menu.style.top = y + 'px'
+}
+
+function hideMsgMenu() {
+  $('#msg-menu').classList.add('hidden')
+  state.contextMsgIdx = -1
+}
+
+function replyToMessage(idx) {
+  const s = activeSession()
+  if (!s) return
+  const msg = s.messages[idx]
+  if (!msg) return
+  state.replyTo = { idx, text: (msg.text || '').trim() }
+  renderReplyBar()
+  $('#input').focus()
+}
+
+function renderReplyBar() {
+  const el = $('#reply-bar')
+  if (!el) return
+  if (!state.replyTo) { el.classList.add('hidden'); return }
+  const t = state.replyTo.text
+  el.querySelector('.reply-text').textContent = t.length > 40 ? t.slice(0, 40) + '…' : t
+  el.classList.remove('hidden')
+}
+
+function cancelReply() {
+  state.replyTo = null
+  renderReplyBar()
+}
+
+function copyMessage(idx) {
+  const s = activeSession()
+  const msg = s && s.messages[idx]
+  if (!msg || !msg.text) return toast('没有可复制的内容')
+  navigator.clipboard.writeText(msg.text).then(() => toast('已复制')).catch(() => toast('复制失败'))
+}
+
+function deleteMessage(idx) {
+  const s = activeSession()
+  if (!s) return
+  const msg = s.messages[idx]
+  if (!msg) return
+  if (msg.streaming) return toast('回复中，先停止再删除')
+  s.messages.splice(idx, 1)
+  if (state.replyTo && state.replyTo.idx === idx) cancelReply()
+  s.updatedAt = Date.now()
+  save()
+  renderMessages()
+  renderSessions()
+  toast('已删除')
+}
+
+/* ---------------- 重启后自动继续上次未完成的任务 ---------------- */
+function autoResumeIfNeeded() {
+  const s = activeSession()
+  if (!s || s.messages.length < 2) return
+  const last = s.messages[s.messages.length - 1]
+  const prev = s.messages[s.messages.length - 2]
+  // 上次 Claude 回复到一半被打断（最后一条是带"中断"标记的 assistant，前面是 user）
+  if (last.role === 'assistant' && last.error && last.error.indexOf('中断') > -1 && prev.role === 'user') {
+    const text = prev.text
+    const images = prev.images || []
+    // 移除被打断的 assistant 和它的 user，重新发送
+    s.messages.pop()
+    s.messages.pop()
+    save()
+    renderMessages()
+    renderSessions()
+    if (text || images.length) {
+      $('#status-hint').textContent = '自动继续上次未完成的任务…'
+      setTimeout(() => {
+        // 恢复图片（thumb 是 dataURL，转回 base64 data）
+        if (images.length) {
+          state.pendingImages = images.map(th => {
+            const comma = String(th).indexOf(',')
+            const semi = String(th).indexOf(';')
+            return { thumb: th, mediaType: String(th).slice(5, semi), data: String(th).slice(comma + 1), name: '', size: 0 }
+          })
+          renderImageStrip()
+        }
+        sendPrompt(text || '')
+      }, 800)
+    }
+  }
 }
 
 /* ---------------- 图片上传 / 粘贴 ---------------- */
@@ -577,9 +729,7 @@ function handleEvent(sessionKey, event) {
     msg.model = event.model || s.model || ''
     msg.detail = event.detail || []
     if (event.sessionId) s.claudeSessionId = event.sessionId
-    s.cost = Math.round(((s.cost || 0) + msg.costCNY) * 1e4) / 1e4
-    state.store.cost.totalCNY = Math.round(((state.store.cost.totalCNY || 0) + msg.costCNY) * 1e4) / 1e4
-    state.store.cost.totalUSD = Math.round(((state.store.cost.totalUSD || 0) + msg.costUSD) * 1e6) / 1e6
+    // 花费改用真实账单（CC Switch / 充值-余额），不再累加估算值，避免脏数据
     s.updatedAt = Date.now()
     save()
     renderSessions()
@@ -616,28 +766,65 @@ function updateComposerState() {
 /* ---------------- 花费显示 ---------------- */
 function realRate() { return Number(state.store.settings.rate || 7.2) }
 
-function currentSessionCNY() {
-  const s = activeSession()
-  if (!s) return 0
+// 一个会话的真实花费（累加 claudeSessionId 及合并进来的 sourceSessionIds），查不到返回 null
+function sessionRealCNY(s) {
+  if (!s) return null
   const rc = state.realCost
-  if (rc && rc.ok && s.claudeSessionId && rc.bySession[s.claudeSessionId] !== undefined) {
-    return rc.bySession[s.claudeSessionId] * realRate()
+  if (!rc || !rc.ok) return null
+  const ids = [s.claudeSessionId].concat(s.sourceSessionIds || []).filter(Boolean)
+  let usd = 0
+  let hit = false
+  for (const id of ids) {
+    if (rc.bySession[id] !== undefined) { usd += rc.bySession[id]; hit = true }
   }
-  return Number(s.cost || 0)
+  return hit ? usd * realRate() : null
+}
+
+function sessionCostCNY(s) {
+  const real = sessionRealCNY(s)
+  if (real !== null) return real
+  return 0
+}
+
+function currentSessionCNY() {
+  // 本次打开的花费 = 启动时余额 − 当前余额（最准、不漏单）
+  const ab = state.autoBalance
+  if (state.balanceAtStart !== null && state.balanceAtStart !== '' && ab && ab.totalBalance !== undefined && ab.totalBalance !== '') {
+    const spent = Number(state.balanceAtStart) - Number(ab.totalBalance)
+    if (spent >= 0) return spent
+  }
+  return sessionCostCNY(activeSession())
 }
 
 function totalCNY() {
+  // 优先：累计充值总额 − DeepSeek 真实余额（最准、不漏单）
+  const credit = Number(state.store.settings.creditTotal || 0)
+  const ab = state.autoBalance
+  if (credit > 0 && ab && ab.totalBalance !== undefined && ab.totalBalance !== '') {
+    const spent = credit - Number(ab.totalBalance)
+    if (spent >= 0) return spent
+  }
+  // 兜底：CC Switch 记录的真实账单（有几分钟延迟、可能漏单）
   const rc = state.realCost
   if (rc && rc.ok) return rc.totalUSD * realRate()
-  return Number(state.store.cost.totalCNY || 0)
+  return 0
 }
 
 function refreshRealCost() {
-  return window.vv.costSummary().then(r => {
-    if (r && r.ok) state.realCost = r
+  // 优先自己读 Claude 日志算（含缓存 token，不依赖 CC Switch）；失败/无数据再退回 CC Switch
+  return window.vv.selfCost().then(r => {
+    if (r && r.ok && r.count > 0) {
+      state.realCost = r
+    } else {
+      return window.vv.costSummary().then(rc => {
+        if (rc && rc.ok) state.realCost = rc
+        return rc
+      })
+    }
+  }).then(() => {
     updateCostUI()
     updateCostCard()
-    return r
+    renderSessions()
   }).catch(() => {})
 }
 
@@ -660,14 +847,20 @@ function updateCostCard() {
     el('cost-card-models', '—')
   }
   // 余额：优先自动查询的真实值，兜底手动填充值金额
-  let balanceText = '未查询'
   const ab = state.autoBalance
+  let balanceText = '未查询'
   if (ab && ab.totalBalance !== undefined && ab.totalBalance !== '') {
     balanceText = ab.totalBalance + ' ' + (ab.currency || 'CNY')
   } else if (credit > 0) {
     balanceText = fmtCNY(Math.max(0, credit - t), 2)
   }
   el('cost-card-balance', balanceText)
+  // 已花费 = 充值总额 - 余额
+  if (credit > 0 && ab && ab.totalBalance !== undefined && ab.totalBalance !== '') {
+    el('cost-card-spent', fmtCNY(Math.max(0, credit - Number(ab.totalBalance)), 2))
+  } else {
+    el('cost-card-spent', '—')
+  }
 }
 
 async function queryBalance(silent) {
@@ -678,11 +871,9 @@ async function queryBalance(silent) {
     const r = await window.vv.queryBalance()
     if (r && r.ok) {
       state.autoBalance = r
-      if (balEl) {
-        balEl.textContent = (r.totalBalance !== '' ? r.totalBalance : '0') + ' ' + (r.currency || 'CNY')
-        balEl.style.color = '#4ade80'
-      }
       if (statusEl) statusEl.textContent = '已同步真实余额（' + (r.provider || '') + '）'
+      updateCostUI()
+      updateCostCard()
     } else {
       state.autoBalance = null
       if (statusEl) statusEl.textContent = (r && r.error) || '查询失败'
@@ -1073,7 +1264,7 @@ async function boot() {
   state.skills = assets.skills || []
   state.prompts = assets.prompts || []
 
-  ensureMain()
+  ensureKind()
   applyBackground(state.store.settings.bg)
   renderSessions()
   renderMessages()
@@ -1083,6 +1274,33 @@ async function boot() {
   updateComposerState()
   refreshRealCost()
   await loadModels()
+
+  // 启动时查一次余额，作为「本次打开」的起点余额
+  queryBalance(true).then(() => {
+    const ab = state.autoBalance
+    if (ab && ab.totalBalance !== undefined && ab.totalBalance !== '' && state.balanceAtStart === null) {
+      state.balanceAtStart = ab.totalBalance
+      updateCostUI()
+      updateCostCard()
+    }
+  })
+
+  // 定时刷新花费 + 余额（CC Switch 有同步延迟，余额随花费变化）
+  setInterval(() => {
+    refreshRealCost()
+    queryBalance(true)
+  }, 30000)
+
+  // 启动后提示恢复情况
+  const activeS = activeSession()
+  if (activeS && activeS.messages.length) {
+    const lastMsg = activeS.messages[activeS.messages.length - 1]
+    if (lastMsg && lastMsg.error && lastMsg.error.indexOf('中断') > -1) {
+      $('#status-hint').textContent = '已恢复上次对话（上次回复被中断，可接着说）'
+    } else {
+      $('#status-hint').textContent = '已恢复上次对话：' + (activeS.title || '继续') + '（接着聊即可）'
+    }
+  }
 
   $('#model-select').onchange = (e) => {
     const choice = valueToChoice(e.target.value)
@@ -1125,6 +1343,7 @@ async function boot() {
   })
 
   $('#new-chat').onclick = newChat
+  $('#new-main-btn').onclick = newMainChat
   $('#win-min').onclick = () => window.vv.winMin()
   $('#win-max').onclick = () => window.vv.winMax()
   $('#win-close').onclick = () => window.vv.winClose()
@@ -1352,6 +1571,25 @@ async function boot() {
     else renderMessages()
   })
 
+  // 消息右键菜单
+  $('#messages').addEventListener('contextmenu', (e) => {
+    const msgEl = e.target.closest('.msg')
+    if (!msgEl) return
+    e.preventDefault()
+    const idx = Number(msgEl.dataset.idx)
+    showMsgMenu(idx, e.clientX, e.clientY)
+  })
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#msg-menu')) hideMsgMenu()
+  })
+  document.addEventListener('contextmenu', (e) => {
+    if (!e.target.closest('#messages')) hideMsgMenu()
+  })
+  $('#mm-reply').onclick = () => { replyToMessage(state.contextMsgIdx); hideMsgMenu() }
+  $('#mm-copy').onclick = () => { copyMessage(state.contextMsgIdx); hideMsgMenu() }
+  $('#mm-delete').onclick = () => { deleteMessage(state.contextMsgIdx); hideMsgMenu() }
+  $('#reply-cancel').onclick = cancelReply
+
   // 俏皮状态轮播：生成中每 2.4 秒换一句
   setInterval(() => {
     const s = activeSession()
@@ -1365,6 +1603,9 @@ async function boot() {
 
   window.vv.onChatEvent(({ sessionKey, event }) => handleEvent(sessionKey, event))
   input.focus()
+
+  // 自动继续上次被打断的任务
+  autoResumeIfNeeded()
 }
 
 boot().catch(err => {

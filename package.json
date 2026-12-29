@@ -1,7 +1,7 @@
 {
   "name": "claude-vv",
   "productName": "claude—vv",
-  "version": "0.6.1",
+  "version": "0.6.9",
   "description": "claude—vv：本地 Claude Code 桌面聊天窗口（壁纸背景 / 费用统计 / 技能提示词 / 模型切换）",
   "main": "main.js",
   "private": true,
