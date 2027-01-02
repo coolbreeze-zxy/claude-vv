@@ -21,7 +21,10 @@ const state = {
   autoBalance: null,
   balanceAtStart: null,
   contextMsgIdx: -1,
-  replyTo: null
+  replyTo: null,
+  dragId: null,
+  dropEl: null,
+  updateInfo: null
 }
 
 /* ---------------- 工具函数 ---------------- */
@@ -194,27 +197,32 @@ function renderSessions() {
   $('#merge-btn').classList.toggle('active', state.mergeMode)
   $('#merge-bar').classList.toggle('hidden', !state.mergeMode)
   const mains = sessions.filter(s => s.kind === 'main')
-  const others = sessions.filter(s => s.kind !== 'main').sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+  const others = sessions.filter(s => s.kind !== 'main')
   const ordered = mains.concat(others)
   let lastGroup = ''
+  let secNo = 0
   for (const s of ordered) {
     const group = s.kind === 'main' ? 'main' : 'secondary'
     if (group !== lastGroup) {
+      secNo = 0
       const head = document.createElement('div')
       head.className = 'session-group-title' + (group === 'main' ? ' main' : '')
       head.textContent = group === 'main' ? '★ 主对话' : '次对话'
+      if (!state.mergeMode) attachGroupDrop(head, group)
       list.appendChild(head)
       lastGroup = group
     }
+    const num = group === 'secondary' ? (++secNo) : 0
     const div = document.createElement('div')
     const selected = state.mergeMode && state.mergeSelected.includes(s.id)
     div.className = 'session-item' + (s.id === state.store.activeId ? ' on' : '') + (state.mergeMode ? ' merge-mode' : '') + (selected ? ' selected' : '') + (s.kind === 'main' ? ' is-main' : '')
     const streaming = s.messages.some(m => m.streaming)
     const mainBtn = (!state.mergeMode && s.kind !== 'main') ? '<button class="session-main-btn" title="设为主对话">☆</button>' : ''
     const demoteBtn = (!state.mergeMode && s.kind === 'main') ? '<button class="session-main-btn demote" title="降为次对话">↓</button>' : ''
+    const noHtml = num ? '<span class="session-no">' + num + '</span>' : ''
     const mainHtml =
       '<div class="session-main">' +
-      '<div class="session-title">' + (streaming ? '● ' : '') + escapeHtml(s.title || '新对话') + '</div>' +
+      '<div class="session-title">' + (streaming ? '● ' : '') + noHtml + escapeHtml(s.title || '新对话') + '</div>' +
       '<div class="session-meta"><span>' + escapeHtml(fmtCNY(sessionCostCNY(s), 4)) + '</span>' +
       '<span>' + new Date(s.createdAt).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' }) +
       mainBtn + demoteBtn +
@@ -230,9 +238,106 @@ function renderSessions() {
     if (mb) mb.onclick = (ev) => setMainSession(s.id, ev)
     const db = div.querySelector('.session-main-btn.demote')
     if (db) db.onclick = (ev) => demoteSession(s.id, ev)
+    if (!state.mergeMode) attachItemDrop(div, s)
     list.appendChild(div)
   }
   if (state.mergeMode) updateMergeBar()
+}
+
+function attachGroupDrop(head, group) {
+  head.addEventListener('dragover', (e) => {
+    if (!state.dragId) return
+    e.preventDefault()
+    e.dataTransfer.dropEffect = 'move'
+    clearDropHints()
+    head.classList.add('drop-target')
+    state.dropEl = head
+  })
+  head.addEventListener('drop', (e) => {
+    e.preventDefault()
+    e.stopPropagation()
+    if (!state.dragId) return
+    applyDrop(state.dragId, null, false, group)
+    state.dragId = null
+    clearDropHints()
+  })
+}
+
+function attachItemDrop(div, s) {
+  div.draggable = true
+  div.addEventListener('dragstart', (e) => {
+    state.dragId = s.id
+    div.classList.add('dragging')
+    e.dataTransfer.effectAllowed = 'move'
+    try { e.dataTransfer.setData('text/plain', s.id) } catch (err) { /* ignore */ }
+  })
+  div.addEventListener('dragend', () => {
+    state.dragId = null
+    div.classList.remove('dragging')
+    clearDropHints()
+  })
+  div.addEventListener('dragover', (e) => {
+    if (!state.dragId || state.dragId === s.id) return
+    e.preventDefault()
+    e.dataTransfer.dropEffect = 'move'
+    hintDrop(div, e)
+  })
+  div.addEventListener('drop', (e) => {
+    e.preventDefault()
+    e.stopPropagation()
+    if (!state.dragId || state.dragId === s.id) { clearDropHints(); return }
+    const before = beforeByCursor(div, e)
+    applyDrop(state.dragId, s.id, before, null)
+    state.dragId = null
+    clearDropHints()
+  })
+}
+
+function beforeByCursor(el, e) {
+  const r = el.getBoundingClientRect()
+  return (e.clientY - r.top) < (r.height / 2)
+}
+
+function hintDrop(el, e) {
+  clearDropHints()
+  const before = beforeByCursor(el, e)
+  el.classList.add('drop-target', before ? 'drop-before' : 'drop-after')
+  state.dropEl = el
+}
+
+function clearDropHints() {
+  $$('#session-list .drop-target, #session-list .drop-before, #session-list .drop-after').forEach(el => {
+    el.classList.remove('drop-target', 'drop-before', 'drop-after')
+  })
+  state.dropEl = null
+}
+
+function applyDrop(dragId, targetId, before, group) {
+  const s = state.store.sessions.find(x => x.id === dragId)
+  if (!s) return
+  const t = targetId ? state.store.sessions.find(x => x.id === targetId) : null
+  const targetKind = group || (t && t.kind === 'main' ? 'main' : 'secondary')
+  // 以「主对话在前、次对话在后」的显示顺序重建数组，作为唯一的顺序来源
+  let list = state.store.sessions.slice()
+  const mains = list.filter(x => x.kind === 'main')
+  const secs = list.filter(x => x.kind !== 'main')
+  list = mains.concat(secs)
+  const fromIdx = list.findIndex(x => x.id === dragId)
+  if (fromIdx === -1) return
+  list.splice(fromIdx, 1)
+  s.kind = targetKind
+  let toIdx
+  if (targetId) {
+    toIdx = list.findIndex(x => x.id === targetId)
+    if (toIdx === -1) toIdx = list.length
+    else if (!before) toIdx += 1
+  } else {
+    toIdx = targetKind === 'main' ? list.filter(x => x.kind === 'main').length : list.length
+  }
+  list.splice(Math.max(0, toIdx), 0, s)
+  state.store.sessions = list
+  save()
+  renderSessions()
 }
 
 function toggleMergeMode() {
@@ -1165,7 +1270,6 @@ async function syncHistory(silent) {
     imported = (imported || []).filter(s => !existingIds.includes(s.claudeSessionId))
     if (imported.length) {
       state.store.sessions.push(...imported)
-      state.store.sessions.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
       if (!activeSession() && state.store.sessions.length) {
         state.store.activeId = state.store.sessions[0].id
         renderMessages()
@@ -1229,6 +1333,22 @@ function finishTutorial() {
   save()
   $('#tutorial').classList.add('hidden')
   toast('设置好了，在输入框发第一句话吧')
+}
+
+/* ---------------- 更新检测 ---------------- */
+async function checkUpdate() {
+  try {
+    const r = await window.vv.checkUpdate()
+    if (r && r.ok && r.hasUpdate) {
+      state.updateInfo = r
+      const bar = $('#update-bar')
+      const txt = $('#update-text')
+      if (bar && txt) {
+        txt.textContent = '发现新版本 v' + r.latest + '（当前 v' + r.current + '）'
+        bar.classList.remove('hidden')
+      }
+    }
+  } catch (e) { /* 检查失败静默处理，不影响正常使用 */ }
 }
 
 /* ---------------- 启动 ---------------- */
@@ -1415,6 +1535,8 @@ async function boot() {
   // 弹窗
   $('#open-settings').onclick = openSettings
   $('#cost-box').onclick = openCostModal
+  $('#update-go').onclick = () => window.vv.openUpdate()
+  $('#update-close').onclick = () => $('#update-bar').classList.add('hidden')
   $$('[data-close]').forEach(btn => {
     btn.onclick = () => {
       const id = btn.dataset.close
@@ -1606,6 +1728,9 @@ async function boot() {
 
   // 自动继续上次被打断的任务
   autoResumeIfNeeded()
+
+  // 每次打开自动检测一次 GitHub 更新
+  checkUpdate()
 }
 
 boot().catch(err => {

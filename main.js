@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage } = require('electron')
+const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, shell } = require('electron')
 const path = require('path')
 const fs = require('fs')
 const os = require('os')
@@ -432,6 +432,46 @@ async function queryBalance() {
     return { ok: false, provider: 'anthropic', error: 'Claude 官方是订阅/后付费，没有「充值余额」概念，可在 console.anthropic.com 查用量' }
   }
   return { ok: false, provider: 'other', error: '当前供应商暂不支持自动查余额' }
+}
+
+/* ---------------- 更新检测（GitHub Releases） ---------------- */
+const UPDATE_REPO = 'coolbreeze-zxy/claude-vv'
+const UPDATE_LATEST_URL = 'https://github.com/' + UPDATE_REPO + '/releases/latest'
+
+function cmpVersion(a, b) {
+  const na = String(a || '').replace(/^v/i, '').split('.').map(x => parseInt(x, 10) || 0)
+  const nb = String(b || '').replace(/^v/i, '').split('.').map(x => parseInt(x, 10) || 0)
+  for (let i = 0; i < Math.max(na.length, nb.length); i++) {
+    const x = na[i] || 0
+    const y = nb[i] || 0
+    if (x !== y) return x > y ? 1 : -1
+  }
+  return 0
+}
+
+async function checkUpdate() {
+  const current = app.getVersion()
+  try {
+    const res = await fetch('https://api.github.com/repos/' + UPDATE_REPO + '/releases/latest', {
+      headers: { 'Accept': 'application/vnd.github+json', 'User-Agent': 'claude-vv' },
+      signal: AbortSignal.timeout(10000)
+    })
+    if (!res.ok) return { ok: false, current, error: 'HTTP ' + res.status }
+    const data = await res.json().catch(() => ({}))
+    const latest = String(data.tag_name || '').replace(/^v/i, '')
+    if (!latest) return { ok: false, current, error: '未解析到版本号' }
+    return {
+      ok: true,
+      current,
+      latest,
+      hasUpdate: cmpVersion(latest, current) > 0,
+      name: data.name || '',
+      url: data.html_url || UPDATE_LATEST_URL,
+      body: String(data.body || '').slice(0, 500)
+    }
+  } catch (e) {
+    return { ok: false, current, error: e.message }
+  }
 }
 
 /* ---------------- Claude Code 历史会话同步 ---------------- */
@@ -881,6 +921,13 @@ function registerIpc() {
 
   ipcMain.handle('balance:query', () => queryBalance())
 
+  ipcMain.handle('update:check', () => checkUpdate())
+
+  ipcMain.handle('update:open', () => {
+    shell.openExternal(UPDATE_LATEST_URL)
+    return { ok: true }
+  })
+
   ipcMain.handle('sessions:sync', (e, existingIds) => syncClaudeSessions(existingIds || []))
 
   ipcMain.handle('chat:send', (e, payload) => {
@@ -942,21 +989,29 @@ function registerIpc() {
   ipcMain.handle('win:isMax', () => !!(mainWindow && mainWindow.isMaximized()))
 }
 
-app.whenReady().then(() => {
-  dataFile = path.join(app.getPath('userData'), 'store.json')
-  registerIpc()
-  createWindow()
-  createTray()
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+// 单实例：只能开一个；重复启动时聚焦已有窗口
+const gotTheLock = app.requestSingleInstanceLock()
+if (!gotTheLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => { showMainWindow() })
+
+  app.whenReady().then(() => {
+    dataFile = path.join(app.getPath('userData'), 'store.json')
+    registerIpc()
+    createWindow()
+    createTray()
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    })
   })
-})
 
-app.on('before-quit', () => { isQuitting = true })
+  app.on('before-quit', () => { isQuitting = true })
 
-app.on('window-all-closed', () => {
-  for (const child of running.values()) {
-    try { child.kill() } catch (e) { /* ignore */ }
-  }
-  if (process.platform !== 'darwin') app.quit()
-})
+  app.on('window-all-closed', () => {
+    for (const child of running.values()) {
+      try { child.kill() } catch (e) { /* ignore */ }
+    }
+    if (process.platform !== 'darwin') app.quit()
+  })
+}

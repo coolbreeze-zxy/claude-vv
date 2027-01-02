@@ -11,6 +11,8 @@ contextBridge.exposeInMainWorld('vv', {
   costSummary: () => ipcRenderer.invoke('cost:summary'),
   selfCost: () => ipcRenderer.invoke('cost:self'),
   queryBalance: () => ipcRenderer.invoke('balance:query'),
+  checkUpdate: () => ipcRenderer.invoke('update:check'),
+  openUpdate: () => ipcRenderer.invoke('update:open'),
   checkClaude: (payload) => ipcRenderer.invoke('claude:check', payload),
   syncSessions: (existingIds) => ipcRenderer.invoke('sessions:sync', existingIds),
   onChatEvent: (cb) => {
